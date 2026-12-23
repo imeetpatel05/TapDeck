@@ -1,0 +1,7 @@
+* text=auto
+*.sh text eol=lf
+*.bat text eol=crlf
+*.ico binary
+*.o binary
+src/*.h linguist-language=C++
+tests/*.inc linguist-language=C++
