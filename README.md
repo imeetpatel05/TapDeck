@@ -73,6 +73,31 @@ The pictures below are illustrations of each gesture.
 </tr>
 </table>
 
+## Control pad
+
+Hold **Ctrl** (left or right) and the touchpad becomes a control pad. Use one finger; let go of the key and it's a normal touchpad again. From the icon near the clock you can choose Right Ctrl only or Right Alt instead, or turn this off.
+
+With Left Ctrl, tapping to Ctrl+click and scrolling to zoom still work. If you often Ctrl+click several links in a row, choose Right Ctrl only.
+
+| Where | What it does |
+|---|---|
+| Right edge, slide | Volume |
+| Left edge, slide | Screen brightness |
+| Bottom edge, slide | Skip back or forward in a video |
+| Top edge, slide and lift | Notes, Screenshot, Show desktop, Play/Pause, Mute |
+| Middle, draw a circle | Task View |
+
+In Chrome, Edge and Brave, the middle does this instead:
+
+| Gesture | What it does |
+|---|---|
+| Swipe left or right | Previous or next tab |
+| Swipe up | New tab |
+| Pinch in with two fingers | Close the tab |
+| Swipe up-left | Reopen the last closed tab |
+| Swipe up-right | Search open tabs |
+| Draw a circle | Reload the page |
+
 ## Settings
 
 Click the TapDeck icon near the clock to turn gestures on or off, change the space between windows, start with Windows, or play the demo.
@@ -116,6 +141,7 @@ Gesture and spring tests: `g++ -std=c++17 tests/test_logic.cpp -o t && ./t`
 - `overlay.cpp` draws the preview and tooltip on the GPU (Direct2D + DirectComposition)
 - `mover.cpp` glides the real window, once per screen refresh
 - `taskbar.cpp` finds the app icon under the cursor and its windows (UI Automation)
+- `padlogic.h` and `controlpad.h` run the control pad; `controls.cpp` sets volume and brightness
 - `main.cpp` finds the title bar and handles the tray icon and settings
 
 ## Thanks

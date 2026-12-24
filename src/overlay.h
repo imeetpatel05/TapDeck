@@ -8,7 +8,20 @@
 // What the little picture in the tooltip shows.
 enum class Glyph { FromAction, Open, Fold, SlideLeft, SlideRight };
 
+// What the control pad shows near the bottom of the screen.
+struct PadView {
+    enum Kind { Level, Strip, Toast } kind = Toast;
+    bool active = false, dim = false;
+    double level = 0;                       // Level: 0..1
+    int selected = 0;                       // Strip: the highlighted button
+    wchar_t icon = 0, label[48] = L"";
+    int points = 0; float x[96], y[96];     // the line being drawn, 0..1 across the touchpad
+};
+struct PadButton { wchar_t icon; const wchar_t* label; };
+static const PadButton kPadButtons[5] = {{0xE70B, L"Notes"}, {0xE722, L"Screenshot"}, {0xE7F4, L"Desktop"}, {0xE768, L"Play/Pause"}, {0xE74F, L"Mute"}};
+
 struct OverlayState {
+    PadView pad;
     bool active = false, committed = false;
     unsigned gesture = 0;           // changes each time a new gesture starts
     GestureView view;
@@ -43,4 +56,8 @@ private:
     SpringRect preview_, glyph_;
     Spring previewAlpha_, tipAlpha_, tipScale_, glyphAlpha_, danger_, leanX_, leanY_, tipWidth_;
     RECT from_{};
+    PadView pad_;                   // what was last shown, kept while fading out
+    Spring padAlpha_, padScale_, padW_, padH_, padLevel_, padPick_, padKind_[3], trace_;
+    bool stepPad(double dt);
+    void drawPad(Gpu& g);
 };

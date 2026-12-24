@@ -52,8 +52,8 @@ Touchpad::Pad* Touchpad::pad(HANDLE device) {
     for (USHORT i = 0; i < n; i++) {
         const USAGE u = v[i].IsRange ? v[i].Range.UsageMin : v[i].NotRange.Usage;
         if (v[i].UsagePage == kDigitizer && u == kId) p.fingers.push_back(v[i].LinkCollection);
-        if (v[i].UsagePage == 1 && u == 0x30 && !p.mmX) { p.mmX = millimetres(v[i], 105); p.x0 = v[i].LogicalMin; }
-        if (v[i].UsagePage == 1 && u == 0x31 && !p.mmY) { p.mmY = millimetres(v[i], 65); p.y0 = v[i].LogicalMin; }
+        if (v[i].UsagePage == 1 && u == 0x30 && !p.mmX) { p.mmX = millimetres(v[i], 105); p.x0 = v[i].LogicalMin; p.w = p.mmX * ((double)v[i].LogicalMax - v[i].LogicalMin); }
+        if (v[i].UsagePage == 1 && u == 0x31 && !p.mmY) { p.mmY = millimetres(v[i], 65); p.y0 = v[i].LogicalMin; p.h = p.mmY * ((double)v[i].LogicalMax - v[i].LogicalMin); }
     }
     if (!p.mmX || !p.mmY) p.fingers.clear();
     return p.fingers.empty() ? nullptr : &p;
@@ -72,6 +72,7 @@ bool Touchpad::input(HRAWINPUT raw, std::vector<Contact>& out) {
     auto pre = (PHIDP_PREPARSED_DATA)p->data.data();
     const ULONG len = ri->data.hid.dwSizeHid;
     bool ready = false;
+    width = p->w; height = p->h;
     for (DWORD i = 0; i < ri->data.hid.dwCount; i++) {
         PCHAR rep = (PCHAR)ri->data.hid.bRawData + i * len;
         ULONG count = 0;

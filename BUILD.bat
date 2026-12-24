@@ -23,7 +23,7 @@ if not defined GXX (
 )
 
 echo Building TapDeck, please wait...
-"%GXX%" -std=c++17 -O2 -D_WIN32_WINNT=0x0A00 -DUNICODE -D_UNICODE src/main.cpp src/mover.cpp src/overlay.cpp src/taskbar.cpp src/touchpad.cpp src/app_res.o -o TapDeck.exe -municode -mwindows -static -s -ld3d11 -ldxgi -ld2d1 -ldwmapi -ldcomp -ldwrite -lhid -lole32 -loleaut32 -luuid -lgdi32 -luser32 -lshell32 -ladvapi32
+"%GXX%" -std=c++17 -O2 -D_WIN32_WINNT=0x0A00 -DUNICODE -D_UNICODE src/main.cpp src/controls.cpp src/mover.cpp src/overlay.cpp src/taskbar.cpp src/touchpad.cpp src/app_res.o -o TapDeck.exe -municode -mwindows -static -s -ld3d11 -ldxgi -ld2d1 -ldwmapi -ldcomp -ldwrite -lhid -lole32 -loleaut32 -ldxva2 -luuid -lgdi32 -luser32 -lshell32 -ladvapi32
 if errorlevel 1 (
   echo.
   echo The build failed. If TapDeck is already running, quit it first and try again.

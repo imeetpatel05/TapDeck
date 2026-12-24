@@ -1,6 +1,8 @@
 // TapDeck: trackpad window management for Windows.
+#include "controls.h"
 #include "mover.h"
 #include "overlay.h"
+#include "padlogic.h"
 #include "taskbar.h"
 #include "touchpad.h"
 #include <dwmapi.h>
@@ -9,8 +11,8 @@
 #include <map>
 #include <string>
 
-enum { WM_TRAY = WM_APP + 1, WM_SHOWHELP, WM_SCOUT, HK_ESC = 1, T_SCROLL = 1, T_DEMO, T_DENIED, T_FRONT, T_SETTLE, T_ORDER,
-       ID_ON = 100, ID_GAP0, ID_GAP1, ID_GAP2, ID_BOOT, ID_HELP, ID_DEMO, ID_QUIT };
+enum { WM_TRAY = WM_APP + 1, WM_SHOWHELP, WM_SCOUT, WM_LEVEL, HK_ESC = 1, T_SCROLL = 1, T_DEMO, T_DENIED, T_FRONT, T_SETTLE, T_ORDER, T_PADHIDE, T_PADHOOK,
+       ID_ON = 100, ID_GAP0, ID_GAP1, ID_GAP2, ID_KEY0, ID_KEY1, ID_KEY2, ID_KEY3, ID_BOOT, ID_HELP, ID_PADHELP, ID_DEMO, ID_QUIT };
 static const wchar_t *kName = L"TapDeck", *kKey = L"Software\\TapDeck", *kRun = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
 struct Remembered { RECT original{}, placed{}; Action action = Action::None; };
@@ -21,6 +23,7 @@ static HICON g_icon;
 static Overlay g_overlay;
 static Mover g_mover;
 static Touchpad g_pad;
+static Controls g_controls;
 static TaskbarScout g_scout;
 static Recognizer g_rec;
 static OverlayState g_state;
@@ -79,11 +82,18 @@ static HWND titlebarAt(POINT p) {
     const RECT f = visibleFrame(root);
     MONITORINFO mi{}; mi.cbSize = sizeof mi; GetMonitorInfoW(MonitorFromWindow(root, MONITOR_DEFAULTTONEAREST), &mi);
     if (!IsZoomed(root) && EqualRect(&f, &mi.rcMonitor)) return nullptr;            // full-screen video or game
+    const double k = scaleOf(root);
+    if (p.y < f.top || p.y >= f.top + (long)(72 * k)) return nullptr;               // never a title bar, whatever the app says
+    // Ask the window that is really under the cursor. Windows Terminal's outer window answers "title bar"
+    // for every point, even over its text, so its answer only counts where nothing else covers it.
     DWORD_PTR ht = 0;
-    if (SendMessageTimeoutW(root, WM_NCHITTEST, 0, MAKELPARAM(p.x, p.y), SMTO_ABORTIFHUNG | SMTO_BLOCK, 40, &ht))
+    if (SendMessageTimeoutW(hit, WM_NCHITTEST, 0, MAKELPARAM(p.x, p.y), SMTO_ABORTIFHUNG | SMTO_BLOCK, 40, &ht))
         if (ht == HTCAPTION || ht == HTSYSMENU || ht == HTMINBUTTON || ht == HTMAXBUTTON || ht == HTCLOSE || ht == HTTOP) return root;
+    // An ordinary title bar sits above the app's content, so anything inside the content is not it.
+    POINT content{0, 0}; ClientToScreen(root, &content);
+    if (content.y - f.top > (long)(20 * k)) return nullptr;
     // Browsers, VS Code and others draw their own title bar: accept the top strip.
-    return p.y >= f.top && p.y < f.top + (long)(40 * scaleOf(root)) ? root : nullptr;
+    return p.y < f.top + (long)(40 * k) ? root : nullptr;
 }
 
 // ---------- keep the page from scrolling during a gesture ----------
@@ -457,6 +467,8 @@ static void onFrame(const std::vector<Contact>& c, POINT* where = nullptr) {
     }
 }
 
+#include "controlpad.h"
+
 // ---------- demo: the real animation, driven by pretend fingers ----------
 struct DemoMove { double dx, dy, spread; };
 static const DemoMove kDemo[] = {{-13, 0, 20}, {13, 0, 20}, {10, -10, 20}, {-10, 10, 20}, {0, -13, 20}, {0, -13, 20}, {0, 0, 9}};
@@ -502,6 +514,8 @@ static void demoStep() {
 
 #ifdef TAPDECK_TEST_WINDOW
 #include "../tests/taskbar_run.inc"
+#include "../tests/pad_run.inc"
+#include "../tests/titlebar_run.inc"
 #endif
 
 // ---------- tray ----------
@@ -521,25 +535,30 @@ static void showHelp() {
         L"ON AN APP'S TASKBAR ICON\nSwipe up: open it\nSwipe down: minimize it\nSwipe left or right: flip through its windows\n"
         L"Swipe up and sideways: open on that half of the screen\nPinch out: open maximized\nPinch in (a big pinch): close\n\n"
         L"ON EMPTY TASKBAR SPACE\nSwipe down: show the desktop\nSwipe up: bring the windows back\nSwipe left or right: switch virtual desktop\n\n"
-        L"Lift your fingers to apply. To cancel, slide back to where you started or press Esc.";
+        L"Lift your fingers to apply. To cancel, slide back to where you started or press Esc.\n\n"
+        L"There is also a control pad: hold Ctrl and use one finger. See the icon near the clock.";
     if (!Touchpad::present()) t += L"\n\nNo Precision Touchpad was found on this computer, so gestures won't work here. You can still play the demo from the icon near the clock.";
     MessageBoxW(nullptr, t.c_str(), kName, MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
 }
 static void trayMenu() {
-    HMENU m = CreatePopupMenu(), g = CreatePopupMenu();
+    HMENU m = CreatePopupMenu(), g = CreatePopupMenu(), y = CreatePopupMenu();
     auto tick = [](bool b) { return (UINT)(b ? MF_CHECKED : MF_UNCHECKED); };
     AppendMenuW(g, tick(g_gap == 0), ID_GAP0, L"None"); AppendMenuW(g, tick(g_gap == 1), ID_GAP1, L"Small"); AppendMenuW(g, tick(g_gap == 2), ID_GAP2, L"Large");
+    AppendMenuW(y, tick(g_padKey == 3), ID_KEY3, L"Left or Right Ctrl"); AppendMenuW(y, tick(g_padKey == 1), ID_KEY1, L"Right Ctrl only"); AppendMenuW(y, tick(g_padKey == 2), ID_KEY2, L"Right Alt"); AppendMenuW(y, tick(g_padKey == 0), ID_KEY0, L"Off");
     AppendMenuW(m, tick(g_enabled), ID_ON, L"Gestures on");
     AppendMenuW(m, MF_POPUP, (UINT_PTR)g, L"Space between windows");
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)y, L"Control pad key");
     AppendMenuW(m, tick(startsWithWindows()), ID_BOOT, L"Start with Windows");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, 0, ID_DEMO, L"Play demo"); AppendMenuW(m, 0, ID_HELP, L"Show gestures");
+    AppendMenuW(m, 0, ID_DEMO, L"Play demo"); AppendMenuW(m, 0, ID_HELP, L"Show window gestures"); AppendMenuW(m, 0, ID_PADHELP, L"Show control pad gestures");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr); AppendMenuW(m, 0, ID_QUIT, L"Quit");
     POINT p; GetCursorPos(&p); SetForegroundWindow(g_msg);
     const int c = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, g_msg, nullptr);
     DestroyMenu(m);
     if (c == ID_ON) g_enabled = !g_enabled;
     else if (c >= ID_GAP0 && c <= ID_GAP2) writeSetting(L"Gap", g_gap = c - ID_GAP0);
+    else if (c >= ID_KEY0 && c <= ID_KEY3) writeSetting(L"PadKey", g_padKey = c - ID_KEY0);
+    else if (c == ID_PADHELP) MessageBoxW(nullptr, kPadHelp, kName, MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
     else if (c == ID_BOOT) setStartWithWindows(!startsWithWindows());
     else if (c == ID_DEMO) startDemo();
     else if (c == ID_HELP) showHelp();
@@ -549,10 +568,11 @@ static void trayMenu() {
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == g_taskbarCreated && m) { addTray(); return 0; }
     switch (m) {
-        case WM_INPUT: { static std::vector<Contact> c; if (!g_demo && g_pad.input((HRAWINPUT)l, c)) onFrame(c); break; }
+        case WM_INPUT: { static std::vector<Contact> c; if (!g_demo && g_pad.input((HRAWINPUT)l, c)) onTouch(c); break; }
         case WM_HOTKEY: if (w == HK_ESC && g_rec.active()) { g_rec.abort(); endGesture(false); } return 0;
         case WM_TIMER:
             if (w == T_SCROLL) unblockScroll();
+            if (w == T_PADHIDE || w == T_PADHOOK) onPadTimer(w);
             if (w == T_DEMO) demoStep();
             if (w == T_FRONT || w == T_SETTLE || w == T_ORDER) onTaskbarTimer(w);
             if (w == T_DENIED) {
@@ -563,6 +583,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_TRAY: if (LOWORD(l) == WM_RBUTTONUP || LOWORD(l) == WM_LBUTTONUP) trayMenu(); return 0;
         case WM_SHOWHELP: showHelp(); return 0;
         case WM_SCOUT: onScout(); return 0;
+        case WM_LEVEL: onLevel((int)w, (int)l); return 0;
         case WM_DESTROY: { unblockScroll(); auto n = tray(); Shell_NotifyIconW(NIM_DELETE, &n); PostQuitMessage(0); return 0; }
     }
     return DefWindowProcW(h, m, w, l);
@@ -575,21 +596,24 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR args, int) {
         return 0;
     }
     g_gap = std::min<DWORD>(readSetting(L"Gap", 1), 2);
+    g_padKey = std::min<DWORD>(readSetting(L"PadKey", 3), 3);
     g_icon = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE);
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     WNDCLASSW wc{}; wc.lpfnWndProc = proc; wc.hInstance = inst; wc.lpszClassName = L"TapDeckMain"; wc.hIcon = g_icon;
     RegisterClassW(&wc);
     g_msg = CreateWindowW(wc.lpszClassName, kName, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
-    if (!g_msg || !g_overlay.start() || !g_mover.start() || !g_scout.start(g_msg, WM_SCOUT)) { MessageBoxW(nullptr, L"TapDeck couldn't start.", kName, MB_ICONERROR); return 1; }
+    if (!g_msg || !g_overlay.start() || !g_mover.start() || !g_scout.start(g_msg, WM_SCOUT) || !g_controls.start(g_msg, WM_LEVEL)) { MessageBoxW(nullptr, L"TapDeck couldn't start.", kName, MB_ICONERROR); return 1; }
     Touchpad::listen(g_msg);
     addTray();
 #ifdef TAPDECK_TEST_WINDOW
+    if (wcsstr(args, L"--titlebar")) { startTitlebarRun(); return 0; }
+    if (wcsstr(args, L"--pad")) startPadRun(); else
     if (wcsstr(args, L"--taskbar")) startTaskbarRun(); else
 #endif
     if (wcsstr(args, L"--demo")) startDemo();
     else if (!readSetting(L"Welcomed", 0)) { writeSetting(L"Welcomed", 1); PostMessageW(g_msg, WM_SHOWHELP, 0, 0); }
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
-    g_scout.stop(); g_mover.stop(); g_overlay.stop();
+    g_controls.stop(); g_scout.stop(); g_mover.stop(); g_overlay.stop();
     return 0;
 }

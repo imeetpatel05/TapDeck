@@ -15,6 +15,8 @@ struct Overlay::Gpu {
     IDWriteFactory* write = nullptr;
     IDWriteTextFormat* font = nullptr;
     double fontScale = 0;
+    IDWriteTextFormat* padFont[4] = {};     // icon, label, small label, number
+    double padScale = 0;
     ID3D11Device* d3d = nullptr;
     IDXGIDevice1* dxgi = nullptr;
     IDXGIFactory2* factory = nullptr;
@@ -34,6 +36,36 @@ struct Overlay::Gpu {
         release(visual); release(compTarget); release(comp);
         release(swap); release(factory); release(dxgi); release(d3d);
         w = h = 0;
+    }
+    // Text centred (or, for labels, left-aligned) in a box. Returns nothing; measures with padWidth.
+    bool padFonts(double k) {
+        if (!write) DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), (IUnknown**)&write);
+        if (!write) return false;
+        if (padScale == k && padFont[0]) return true;
+        padScale = k;
+        const struct { const wchar_t* name; double size; DWRITE_FONT_WEIGHT weight; } f[4] = {
+            {L"Segoe MDL2 Assets", 17, DWRITE_FONT_WEIGHT_NORMAL}, {L"Segoe UI", 14, DWRITE_FONT_WEIGHT_SEMI_BOLD},
+            {L"Segoe UI", 11.5, DWRITE_FONT_WEIGHT_NORMAL}, {L"Segoe UI", 14, DWRITE_FONT_WEIGHT_SEMI_BOLD}};
+        for (int i = 0; i < 4; i++) {
+            release(padFont[i]);
+            if (FAILED(write->CreateTextFormat(f[i].name, nullptr, f[i].weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, (float)(f[i].size * k), L"", &padFont[i]))) return false;
+            padFont[i]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            padFont[i]->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            padFont[i]->SetTextAlignment(i == 1 ? DWRITE_TEXT_ALIGNMENT_LEADING : DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+        return true;
+    }
+    double padWidth(const wchar_t* t, int font) {
+        IDWriteTextLayout* l = nullptr; DWRITE_TEXT_METRICS m{};
+        if (padFont[font] && SUCCEEDED(write->CreateTextLayout(t, (UINT32)wcslen(t), padFont[font], 2000, 100, &l))) { l->GetMetrics(&m); l->Release(); }
+        return m.widthIncludingTrailingWhitespace;
+    }
+    void padText(const wchar_t* t, int font, double l, double tp, double r, double b, double alpha) {
+        IDWriteTextLayout* x = nullptr;
+        if (alpha <= .004 || !padFont[font] || FAILED(write->CreateTextLayout(t, (UINT32)wcslen(t), padFont[font], (float)std::max(1., r - l), (float)(b - tp), &x))) return;
+        D2D1_COLOR_F c = rgba(1, 1, 1, alpha); brush->SetColor(&c);
+        dc->DrawTextLayout(D2D1_POINT_2F{(float)l, (float)tp}, x, (ID2D1Brush*)brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+        x->Release();
     }
     // Lays out one line of text; the caller releases it.
     IDWriteTextLayout* layout(const wchar_t* t, double k, double maxWidth, double& width) {
@@ -199,7 +231,84 @@ bool Overlay::step(double dt) {
     for (Spring* s : {&leanX_, &leanY_}) { s->response = .14; s->damping = 1; s->step(dt); }
     preview_.step(dt); glyph_.step(dt);
     for (Spring* s : {&previewAlpha_, &tipAlpha_, &tipScale_, &danger_, &glyphAlpha_}) s->step(dt);
-    return on || previewAlpha_.x > .004 || tipAlpha_.x > .004;
+    const bool pad = stepPad(dt);
+    return on || pad || previewAlpha_.x > .004 || tipAlpha_.x > .004;
+}
+
+// ---------- control pad ----------
+bool Overlay::stepPad(double dt) {
+    const bool on = s_.pad.active, was = padAlpha_.x > .02;
+    if (on) pad_ = s_.pad;
+    const int kind = pad_.kind;
+    padAlpha_.target = on ? 1 : 0; padAlpha_.response = on ? .16 : .24; padAlpha_.damping = 1;
+    padScale_.target = on ? 1 : .92; padScale_.response = .30; padScale_.damping = .72;
+    padLevel_.target = pad_.level; padLevel_.response = .13; padLevel_.damping = 1;
+    padPick_.target = pad_.selected; padPick_.response = .24; padPick_.damping = .80;
+    for (int i = 0; i < 3; i++) { padKind_[i].target = i == kind ? 1 : 0; padKind_[i].response = .16; padKind_[i].damping = 1; }
+    trace_.target = on && pad_.points > 2 ? 1 : 0; trace_.response = .2; trace_.damping = 1;
+    padW_.response = padH_.response = .28; padW_.damping = padH_.damping = .84;
+    if (on && !was) {       // appearing: start in the right form instead of morphing into it
+        padLevel_.snap(pad_.level); padPick_.snap(pad_.selected); padScale_.x = .86; padScale_.v = 0; padW_.x = 0;
+        for (int i = 0; i < 3; i++) padKind_[i].snap(i == kind);
+    }
+    for (Spring* s : {&padAlpha_, &padScale_, &padLevel_, &padPick_, &padKind_[0], &padKind_[1], &padKind_[2], &trace_}) s->step(dt);
+    if (padW_.x > 0) { padW_.step(dt); padH_.step(dt); }
+    return on || padAlpha_.x > .004;
+}
+
+void Overlay::drawPad(Gpu& g) {
+    const double a = clamp01(padAlpha_.x), k = s_.scale;
+    if (a <= .004 || !g.padFonts(k)) return;
+    const double cell = 92 * k;
+    padW_.target = pad_.kind == PadView::Level ? 296 * k : pad_.kind == PadView::Strip ? 5 * cell + 12 * k : g.padWidth(pad_.label, 1) + (pad_.icon ? 70 : 40) * k;
+    padH_.target = pad_.kind == PadView::Strip ? 74 * k : 46 * k;
+    if (padW_.x <= 0) { padW_.snap(padW_.target); padH_.snap(padH_.target); }
+    const double z = padScale_.x, w = padW_.x * z, h = padH_.x * z, cx = g.w / 2.0, bottom = g.h - 104 * k, cy = bottom - h / 2;
+    const double l = cx - w / 2, t = cy - h / 2, r = cx + w / 2, b = cy + h / 2, rad = std::min(23 * k, h / 2);
+    const double ar = GetRValue(s_.accent) / 255., ag = GetGValue(s_.accent) / 255., ab = GetBValue(s_.accent) / 255.;
+    auto panel = [&](double pl, double pt, double pr, double pb, double q, double alpha) {
+        for (int i = 6; i >= 1; i--) { const double e = i * 2.2 * k; g.stroke(rr(pl - e, pt - e + 3 * k, pr + e, pb + e + 3 * k, q + e), rgba(0, 0, 0, .040 * (7 - i) / 2 * alpha), 2.4 * k); }
+        g.fill(rr(pl, pt, pr, pb, q), rgba(.11, .11, .125, .94 * alpha));
+        g.stroke(rr(pl + .5 * k, pt + .5 * k, pr - .5 * k, pb - .5 * k, q), rgba(1, 1, 1, .13 * alpha), k);
+    };
+    panel(l, t, r, b, rad, a);
+    D2D1_RECT_F clip = {(float)l, (float)t, (float)r, (float)b};
+    g.dc->PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    wchar_t icon[2] = {pad_.icon, 0};
+    if (double q = a * clamp01(padKind_[PadView::Level].x); q > .004) {
+        wchar_t n[8]; wsprintfW(n, L"%d", (int)std::lround(clamp01(pad_.level) * 100));
+        const double x0 = cx - 148 * k + 54 * k, x1 = cx + 148 * k - 56 * k, at = x0 + (x1 - x0) * clamp01(padLevel_.x);
+        g.padText(icon, 0, cx - 140 * k, t, cx - 100 * k, b, q * (pad_.dim ? .5 : 1));
+        g.fill(rr(x0, cy - 3 * k, x1, cy + 3 * k, 3 * k), rgba(1, 1, 1, .20 * q));
+        if (!pad_.dim && at - x0 > .5) g.fill(rr(x0, cy - 3 * k, std::max(at, x0 + 6 * k), cy + 3 * k, 3 * k), rgba(mix(ar, 1, .45), mix(ag, 1, .45), mix(ab, 1, .45), q));
+        if (!pad_.dim) g.padText(n, 3, x1 + 6 * k, t, cx + 142 * k, b, q);
+    }
+    if (double q = a * clamp01(padKind_[PadView::Strip].x); q > .004) {
+        const double x0 = cx - 2.5 * cell, px = x0 + padPick_.x * cell, in = 4 * k;
+        g.fill(rr(px + in / 2, cy - 31 * k, px + cell - in / 2, cy + 31 * k, 16 * k), rgba(mix(ar, 1, .08), mix(ag, 1, .08), mix(ab, 1, .08), .95 * q));
+        for (int i = 0; i < 5; i++) {
+            const double lit = clamp01(1 - std::fabs(padPick_.x - i)), v = q * (.66 + .34 * lit); wchar_t c[2] = {kPadButtons[i].icon, 0};
+            g.padText(c, 0, x0 + i * cell, cy - 25 * k, x0 + (i + 1) * cell, cy + 3 * k, v);
+            g.padText(kPadButtons[i].label, 2, x0 + i * cell, cy + 4 * k, x0 + (i + 1) * cell, cy + 24 * k, v);
+        }
+    }
+    if (double q = a * clamp01(padKind_[PadView::Toast].x) * (pad_.dim ? .6 : 1); q > .004) {
+        const double half = padW_.target / 2;
+        if (pad_.icon) g.padText(icon, 0, cx - half + 10 * k, t, cx - half + 46 * k, b, q);
+        g.padText(pad_.label, 1, cx - half + (pad_.icon ? 50 : 20) * k, t, cx + half + 60 * k, b, q);
+    }
+    g.dc->PopAxisAlignedClip();
+    if (double q = a * clamp01(trace_.x); q > .004 && pad_.points > 1) {     // the line you are drawing
+        const double tw = 168 * k, th = 104 * k, tl = cx - tw / 2, tt = bottom - 46 * k - 14 * k - th, m = 10 * k;
+        panel(tl, tt, tl + tw, tt + th, 16 * k, q);
+        for (int i = 1; i < pad_.points; i++) {
+            const double f = .35 + .65 * i / (pad_.points - 1);
+            auto X = [&](int j) { return tl + m + pad_.x[j] * (tw - 2 * m); }; auto Y = [&](int j) { return tt + m + pad_.y[j] * (th - 2 * m); };
+            const D2D1_COLOR_F c = rgba(mix(ar, 1, .45), mix(ag, 1, .45), mix(ab, 1, .45), f * q);
+            g.line(X(i - 1), Y(i - 1), X(i), Y(i), c, 4 * k);
+            g.fill(rr(X(i) - 2 * k, Y(i) - 2 * k, X(i) + 2 * k, Y(i) + 2 * k, 2 * k), c);       // round joints
+        }
+    }
 }
 
 static LRESULT CALLBACK overlayProc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -229,7 +338,7 @@ void Overlay::run() {
         const double now = nowSeconds();
         const double dt = shown ? std::min(now - last, .034) : 0;
         last = now;
-        const bool alive = (s_.active || shown) && step(dt);
+        const bool alive = (s_.active || s_.pad.active || shown) && step(dt);
         if (!alive) {
             if (shown) { ShowWindow(g.hwnd, SW_HIDE); shown = false; }
             MsgWaitForMultipleObjects(1, &wake_, FALSE, INFINITE, QS_ALLINPUT);
@@ -309,6 +418,7 @@ void Overlay::run() {
                 text->Release();
             }
         }
+        drawPad(g);
         const HRESULT drawn = g.dc->EndDraw(nullptr, nullptr);
         if (!shown || !EqualRect(&placed, &m)) {
             placed = m;
@@ -320,6 +430,7 @@ void Overlay::run() {
         if (FAILED(drawn) || FAILED(presented)) g.destroy();       // driver reset: rebuild next frame
         else if (presented != S_OK) Sleep(8);                      // covered or locked: Present didn't wait
     }
+    for (auto*& f : g.padFont) release(f);
     release(g.font); release(g.write);
     g.destroy();
     DestroyWindow(g.hwnd);

@@ -16,7 +16,7 @@ jobs:
       - name: Install the Windows compiler
         run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix zip
       - name: Test
-        run: g++ -std=c++17 tests/test_logic.cpp -o /tmp/test_logic && /tmp/test_logic
+        run: g++ -std=c++17 tests/test_logic.cpp -o /tmp/test_logic && /tmp/test_logic && g++ -std=c++17 tests/test_pad.cpp -o /tmp/test_pad && /tmp/test_pad
       - name: Build
         run: |
           CXX=x86_64-w64-mingw32-g++-posix sh build.sh
